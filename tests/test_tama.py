@@ -63,6 +63,16 @@ class TestDecay(unittest.TestCase):
         self.assertEqual(st["mood"], 0)
         self.assertGreaterEqual(st["energy"], 0)
 
+    def test_paused_pet_does_not_get_hungry(self):
+        now = time.time()
+        st = fresh_state(paused=True, satiety=50.0, mood=50.0, energy=50.0,
+                         last_seen=now - 100 * 3600)
+        tama.apply_decay(st, now)
+        self.assertEqual(st["satiety"], 50.0)
+        self.assertEqual(st["mood"], 50.0)
+        self.assertEqual(st["energy"], 50.0)
+        self.assertEqual(st["last_seen"], now)
+
 
 class TestEvents(TempHome):
     def test_commit_feeds_and_counts(self):
@@ -163,6 +173,27 @@ class TestStorage(TempHome):
             rc = tama.cmd_name(argparse.Namespace(name="  ОченьДлинноеИмяПитомца  "))
         self.assertEqual(rc, 0)
         self.assertEqual(len(tama.load_state()["name"]), 18)
+
+    def test_pause_and_resume(self):
+        import argparse
+        import contextlib
+        import io
+        tama.save_state(fresh_state(satiety=42.0))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tama.cmd_pause(argparse.Namespace()), 0)
+        self.assertTrue(tama.load_state()["paused"])
+
+        paused = tama.load_state()
+        frozen_satiety = paused["satiety"]
+        paused["last_seen"] = time.time() - 999999
+        tama.save_state(paused)
+        loaded = tama.load_state()
+        tama.apply_decay(loaded)
+        self.assertEqual(loaded["satiety"], frozen_satiety)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tama.cmd_resume(argparse.Namespace()), 0)
+        self.assertFalse(tama.load_state()["paused"])
 
 
 class TestTestCommand(TempHome):

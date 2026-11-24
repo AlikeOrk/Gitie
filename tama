@@ -28,7 +28,7 @@ try:
 except ImportError:  # не-Linux: обойдёмся без блокировки
     fcntl = None
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 # ────────────────────────────── пути и состояние ─────────────────────────────
 
@@ -46,6 +46,7 @@ DEFAULT_STATE = {
     "streak": 0,
     "last_active_day": None,
     "last_event": None,
+    "paused": False,
     "last_pet": 0.0,
     "last_sleep": 0.0,
     "snack_day": None,
@@ -222,6 +223,10 @@ def state_lock():
 def apply_decay(st: dict, now: float | None = None) -> dict:
     """Питомец худеет, пока тебя нет. Энергия восстанавливается во сне."""
     now = now if now is not None else time.time()
+    if st.get("paused"):
+        # На паузе время не идёт: возвращаемся к тем же значениям, что были.
+        st["last_seen"] = now
+        return st
     last = float(st.get("last_seen") or now)
     hours = max(0.0, (now - last) / 3600.0)
     if hours <= 0:
@@ -344,6 +349,8 @@ def hearts(st: dict) -> str:
 
 
 def hint_for(st: dict) -> str:
+    if st.get("paused"):
+        return "Питомец на паузе. `tama resume` — разбудить, `tama pause` — снова усыпить."
     if st["satiety"] < 25:
         return "Совет: закоммить или запушь что-нибудь — Кодик проголодался."
     if st["mood"] < 30:
@@ -380,6 +387,7 @@ def render(st: dict, phase: int = 0, expr: str | None = None,
     header = (
         f"  {bold(st['name'])}  {dim('·')}  {dim('ур.')} {level}"
         f"  {dim('·')}  {dim('стрик:')} {streak_txt}  {hearts(st)}"
+        + (f"  {yellow('· на паузе')}" if st.get("paused") else "")
     )
     lines.append("")
     lines.append(header)
@@ -698,6 +706,27 @@ def cmd_sleep(args) -> int:
 
     print(f"  {blue('z Z')} {st['name']} сопит. +45 энергии.")
     animate(st, ["sleep", "sleep", "sleep"], delay=0.35)
+    return 0
+
+
+def cmd_pause(args) -> int:
+    with state_lock():
+        st = load_state()
+        apply_decay(st)
+        st["paused"] = True
+        save_state(st)
+    print(f"  {yellow('⏸')} {st['name']} на паузе. Часы остановлены, файлы на месте.")
+    print(f"  {dim('Разбудить: tama resume')}")
+    return 0
+
+
+def cmd_resume(args) -> int:
+    with state_lock():
+        st = load_state()
+        st["paused"] = False
+        st["last_seen"] = time.time()
+        save_state(st)
+    print(f"  {green('▸')} {st['name']} проснулся. Время снова идёт.")
     return 0
 
 
@@ -1082,6 +1111,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("sleep", help="уложить спать и восстановить энергию")
     p.set_defaults(func=cmd_sleep)
+
+    p = sub.add_parser("pause", help="заморозить питомца (часы останавливаются)")
+    p.set_defaults(func=cmd_pause)
+
+    p = sub.add_parser("resume", help="разбудить питомца после паузы")
+    p.set_defaults(func=cmd_resume)
 
     p = sub.add_parser("name", help="переименовать питомца")
     p.add_argument("name")
