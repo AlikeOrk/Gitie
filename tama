@@ -1,0 +1,1157 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Кодик — терминальный тамагочи, который живёт на твоих коммитах и тестах.
+
+Питомец хранится в ~/.tamagotchi/state.json.
+Пушишь код — он сыт. Не пушишь — грустит.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import random
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from datetime import date, datetime
+from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # не-Linux: обойдёмся без блокировки
+    fcntl = None
+
+VERSION = "1.0.0"
+
+# ────────────────────────────── пути и состояние ─────────────────────────────
+
+HOME = Path(os.environ.get("TAMA_HOME", Path.home() / ".tamagotchi"))
+STATE = HOME / "state.json"
+
+DEFAULT_STATE = {
+    "name": "Кодик",
+    "born": 0.0,
+    "last_seen": 0.0,
+    "satiety": 65.0,
+    "mood": 70.0,
+    "energy": 80.0,
+    "xp": 0,
+    "streak": 0,
+    "last_active_day": None,
+    "last_event": None,
+    "last_pet": 0.0,
+    "last_sleep": 0.0,
+    "snack_day": None,
+    "snacks_today": 0,
+    "counters": {
+        "commits": 0,
+        "pushes": 0,
+        "tests": 0,
+        "fails": 0,
+        "pets": 0,
+        "snacks": 0,
+    },
+    "repos": {},
+}
+
+# ────────────────────────────── цвета ────────────────────────────────────────
+
+COLOR = True
+
+
+def _detect_color() -> bool:
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("TAMA_FORCE_COLOR"):
+        return True
+    try:
+        return sys.stdout.isatty()
+    except Exception:
+        return False
+
+
+def paint(text: str, *codes: str) -> str:
+    if not COLOR:
+        return text
+    return "".join(f"\033[{c}m" for c in codes) + text + "\033[0m"
+
+
+def green(s):    return paint(s, "38;5;114")
+def yellow(s):   return paint(s, "38;5;221")
+def orange(s):   return paint(s, "38;5;215")
+def red(s):      return paint(s, "38;5;203")
+def cyan(s):     return paint(s, "38;5;80")
+def blue(s):     return paint(s, "38;5;111")
+def magenta(s):  return paint(s, "38;5;213")
+def dim(s):      return paint(s, "2")
+def bold(s):     return paint(s, "1")
+
+
+# ────────────────────────────── утилиты ──────────────────────────────────────
+
+def clamp(value: float, lo: float = 0.0, hi: float = 100.0) -> float:
+    return max(lo, min(hi, value))
+
+
+def plural(n: int, one: str, few: str, many: str) -> str:
+    n = abs(int(n))
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
+def human_ago(ts: float, now: float | None = None) -> str:
+    if not ts:
+        return "никогда"
+    now = now if now is not None else time.time()
+    delta = max(0.0, now - ts)
+    if delta < 45:
+        return "только что"
+    if delta < 3600:
+        m = int(delta // 60)
+        return f"{m} {plural(m, 'минуту', 'минуты', 'минут')} назад"
+    if delta < 86400:
+        h = int(delta // 3600)
+        return f"{h} {plural(h, 'час', 'часа', 'часов')} назад"
+    d = int(delta // 86400)
+    return f"{d} {plural(d, 'день', 'дня', 'дней')} назад"
+
+
+def human_duration(seconds: float) -> str:
+    if seconds < 1:
+        return f"{int(seconds * 1000)} мс"
+    if seconds < 60:
+        return f"{seconds:.1f} с"
+    m = int(seconds // 60)
+    s = int(seconds % 60)
+    return f"{m} м {s} с"
+
+
+def today_str(ts: float | None = None) -> str:
+    return datetime.fromtimestamp(ts if ts is not None else time.time()).date().isoformat()
+
+
+def level_for(xp: int) -> int:
+    return min(42, 1 + int(math.isqrt(max(0, int(xp)) // 40)))
+
+
+def xp_bounds(level: int) -> tuple[int, int]:
+    return 40 * (level - 1) ** 2, 40 * level ** 2
+
+
+def overall(st: dict) -> float:
+    return 0.55 * st["satiety"] + 0.35 * st["mood"] + 0.10 * st["energy"]
+
+
+# ────────────────────────────── хранилище ────────────────────────────────────
+
+def _merge_defaults(st: dict) -> dict:
+    for key, value in DEFAULT_STATE.items():
+        if key not in st:
+            st[key] = json.loads(json.dumps(value))
+    if not isinstance(st.get("counters"), dict):
+        st["counters"] = {}
+    for key, value in DEFAULT_STATE["counters"].items():
+        st["counters"].setdefault(key, value)
+    if not isinstance(st.get("repos"), dict):
+        st["repos"] = {}
+    for key in ("satiety", "mood", "energy"):
+        try:
+            st[key] = clamp(float(st[key]))
+        except (TypeError, ValueError):
+            st[key] = float(DEFAULT_STATE[key])
+    return st
+
+
+def load_state() -> dict:
+    if STATE.exists():
+        try:
+            st = json.loads(STATE.read_text(encoding="utf-8"))
+            if not isinstance(st, dict):
+                raise ValueError("state is not an object")
+        except (OSError, ValueError, json.JSONDecodeError):
+            st = {}
+    else:
+        st = {}
+    st = _merge_defaults(st)
+    now = time.time()
+    if not st.get("born"):
+        st["born"] = now
+    if not st.get("last_seen"):
+        st["last_seen"] = now
+    return st
+
+
+def save_state(st: dict) -> None:
+    HOME.mkdir(parents=True, exist_ok=True)
+    tmp = STATE.with_name(STATE.name + ".tmp")
+    tmp.write_text(json.dumps(st, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, STATE)
+
+
+@contextmanager
+def state_lock():
+    """Не даёт хукам и ручным командам затирать состояние друг друга."""
+    HOME.mkdir(parents=True, exist_ok=True)
+    if fcntl is None:
+        yield
+        return
+    with open(HOME / ".lock", "a+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+# ────────────────────────────── голод и настроение ───────────────────────────
+
+def apply_decay(st: dict, now: float | None = None) -> dict:
+    """Питомец худеет, пока тебя нет. Энергия восстанавливается во сне."""
+    now = now if now is not None else time.time()
+    last = float(st.get("last_seen") or now)
+    hours = max(0.0, (now - last) / 3600.0)
+    if hours <= 0:
+        st["last_seen"] = now
+        return st
+
+    # Пока тебя не было — Кодик спал и набирался сил.
+    if hours >= 3:
+        st["energy"] = clamp(st["energy"] + min(60.0, hours * 9.0))
+    else:
+        st["energy"] = clamp(st["energy"] - 1.2 * hours)
+
+    st["satiety"] = clamp(st["satiety"] - 4.2 * hours)
+
+    mood_rate = 2.1
+    if st["satiety"] < 20:
+        mood_rate += 2.5
+    if st["energy"] < 15:
+        mood_rate += 1.0
+    st["mood"] = clamp(st["mood"] - mood_rate * hours)
+
+    st["last_seen"] = now
+    return st
+
+
+def expression_for(st: dict) -> str:
+    if st["satiety"] < 12 or st["mood"] < 12:
+        return "critical"
+    if st["mood"] < 28:
+        return "sad"
+    if st["energy"] < 18:
+        return "sleep"
+    if st["mood"] > 75 and st["satiety"] > 60:
+        return "happy"
+    return "idle"
+
+
+def mood_word(st: dict) -> str:
+    if st["satiety"] < 10:
+        return "голодает"
+    if st["mood"] >= 80:
+        return "счастлив"
+    if st["mood"] >= 55:
+        return "доволен"
+    if st["mood"] >= 30:
+        return "скучает"
+    if st["mood"] >= 15:
+        return "грустит"
+    return "совсем поник"
+
+
+def pet_color(st: dict):
+    if st["satiety"] < 12 or st["mood"] < 12:
+        return red
+    if st["mood"] < 30 or st["satiety"] < 25:
+        return yellow
+    if st["mood"] > 75 and st["satiety"] > 60:
+        return green
+    return cyan
+
+
+# ────────────────────────────── спрайт ───────────────────────────────────────
+
+def sprite(st: dict, phase: int = 0, expr: str | None = None) -> list[str]:
+    """Шесть строк одинаковой ширины: аксессуар + тело."""
+    expr = expr or expression_for(st)
+    eyes, mouth = "◕ ◕", "◡"
+    if expr == "happy":
+        eyes, mouth = "^ ^", "◡"
+    elif expr == "eat":
+        eyes, mouth = "^ ^", ("o" if phase % 2 else "ᵕ")
+    elif expr == "sad":
+        eyes, mouth = "◔ ◔", "⌢"
+    elif expr == "critical":
+        eyes, mouth = "× ×", "o"
+    elif expr == "sleep":
+        eyes, mouth = "─ ─", "ᴗ"
+    elif expr == "love":
+        eyes, mouth = "♥ ♥", "◡"
+
+    if phase % 8 == 3 and expr not in ("sleep", "critical", "eat"):
+        eyes = "- -"
+
+    accessory = " " * 11
+    level = level_for(st.get("xp", 0))
+    if expr == "sleep":
+        accessory = "z Z".rjust(11)
+    elif expr == "love":
+        accessory = "♥".center(11)
+    elif level >= 12:
+        accessory = "♛".center(11)
+    elif level >= 6:
+        accessory = "▲".center(11)
+
+    return [
+        accessory,
+        "  ▄▄▄▄▄▄▄  ",
+        f" █  {eyes}  █ ",
+        f" █   {mouth}   █ ",
+        "  ▀▀█▄█▀▀  ",
+        "    ▘ ▘    ",
+    ]
+
+
+def bar(value: float, width: int = 20) -> str:
+    filled = int(round(clamp(value) / 100.0 * width))
+    fill = "█" * filled
+    empty = "░" * (width - filled)
+    if value >= 60:
+        return green(fill) + dim(empty)
+    if value >= 30:
+        return yellow(fill) + dim(empty)
+    return red(fill) + dim(empty)
+
+
+def hearts(st: dict) -> str:
+    n = int(round(overall(st) / 20.0))
+    n = max(0, min(5, n))
+    return red("♥" * n) + dim("♡" * (5 - n))
+
+
+def hint_for(st: dict) -> str:
+    if st["satiety"] < 25:
+        return "Совет: закоммить или запушь что-нибудь — Кодик проголодался."
+    if st["mood"] < 30:
+        return "Совет: погладь Кодика (`tama pet`) или прогони тесты."
+    if st["energy"] < 20:
+        return "Совет: `tama sleep` — Кодику нужно поспать."
+    if not st.get("last_event"):
+        return "Совет: `tama install-hooks` — и питомец будет есть сам."
+    if st["streak"] >= 3:
+        return "Стрик горит. Не разрывай цепочку!"
+    return "Кодик сыт и доволен. Так держать."
+
+
+PANEL_WIDTH = 44
+
+
+def render(st: dict, phase: int = 0, expr: str | None = None,
+           now: float | None = None) -> str:
+    now = now if now is not None else time.time()
+    color = pet_color(st)
+    level = level_for(st["xp"])
+    lo, hi = xp_bounds(level)
+
+    lines: list[str] = []
+    for line in sprite(st, phase, expr):
+        lines.append(color(line.center(PANEL_WIDTH)))
+
+    streak = st.get("streak", 0)
+    if streak:
+        streak_txt = orange(f"{streak} {plural(streak, 'день', 'дня', 'дней')}")
+    else:
+        streak_txt = dim("нет")
+
+    header = (
+        f"  {bold(st['name'])}  {dim('·')}  {dim('ур.')} {level}"
+        f"  {dim('·')}  {dim('стрик:')} {streak_txt}  {hearts(st)}"
+    )
+    lines.append("")
+    lines.append(header)
+    lines.append(dim("  " + "─" * PANEL_WIDTH))
+    for label, value in (("Сытость", st["satiety"]),
+                         ("Настроение", st["mood"]),
+                         ("Энергия", st["energy"])):
+        lines.append(f"  {label:<11}{bar(value)} {int(round(value)):>3}")
+    lines.append(dim("  " + "─" * PANEL_WIDTH))
+
+    if level >= 42:
+        xp_txt = "MAX"
+    else:
+        xp_txt = f"{st['xp']} / {hi}"
+    lines.append(f"  {mood_word(st)}  {dim('·')}  {dim('XP')} {xp_txt}")
+
+    ev = st.get("last_event")
+    if ev:
+        text = ev.get("text", "")
+        lines.append(f"  {dim('Последнее:')} {text} {dim('(' + human_ago(ev.get('ts', 0), now) + ')')}")
+    else:
+        lines.append(f"  {dim('Последнее:')} {dim('пока ничего. Сделай первый коммит!')}")
+
+    lines.append("")
+    lines.append(dim("  ▸ " + hint_for(st)))
+    return "\n".join(lines)
+
+
+def terminal_fits(height: int) -> bool:
+    try:
+        return shutil.get_terminal_size().lines >= height + 2
+    except Exception:
+        return True
+
+
+def animate(st: dict, expressions: list[str], delay: float = 0.12) -> None:
+    """Короткая анимация на месте. Если не TTY — просто печатает статус."""
+    if not (sys.stdout.isatty() and COLOR):
+        print(render(st))
+        return
+
+    frames = [render(st, i, expr) for i, expr in enumerate(expressions)]
+    height = frames[0].count("\n") + 1
+    if not terminal_fits(height):
+        print(render(st))
+        return
+
+    sys.stdout.write("\033[?25l")
+    try:
+        sys.stdout.write(frames[0] + "\n")
+        sys.stdout.flush()
+        for frame in frames[1:]:
+            time.sleep(delay)
+            sys.stdout.write(f"\033[{height}A")
+            sys.stdout.write(frame + "\n")
+            sys.stdout.flush()
+        time.sleep(delay)
+        sys.stdout.write(f"\033[{height}A")
+        sys.stdout.write(render(st) + "\n")
+        sys.stdout.flush()
+    finally:
+        sys.stdout.write("\033[?25h")
+        sys.stdout.flush()
+
+
+# ────────────────────────────── события ──────────────────────────────────────
+
+EVENT_EFFECTS = {
+    "commit":    {"satiety": 14, "mood": 7,  "energy": -4,  "xp": 12},
+    "push":      {"satiety": 24, "mood": 12, "energy": -2,  "xp": 25},
+    "test-pass": {"satiety": 9,  "mood": 9,  "energy": -8,  "xp": 15},
+    "test-fail": {"satiety": 2,  "mood": -9, "energy": -10, "xp": 4},
+}
+
+REACTIONS = {
+    "commit": [
+        "Ням! Свежий коммит — лучшее лакомство.",
+        "Ммм, пахнет git diff. Спасибо, шеф!",
+        "Ещё один коммит в копилку. Растём!",
+        "Кодик доволен: код стал чуть лучше.",
+    ],
+    "push": [
+        "Пуш! Ветка улетела, а Кодик — накормлен.",
+        "origin обновлён. Кодик прыгает от радости.",
+        "Спасибо за пуш, шеф!",
+    ],
+    "test-pass": [
+        "Все тесты зелёные — Кодик тоже зелёный!",
+        "Тесты прошли. Можно и поесть.",
+        "CI доволен, Кодик мурчит.",
+    ],
+    "test-fail": [
+        "Тесты упали… Кодик приуныл. Починишь?",
+        "Красный CI — грустные глаза. Но ты справишься.",
+        "Ой. Кодик поел, но настроение просело.",
+    ],
+}
+
+COUNTER_FOR = {
+    "commit": "commits",
+    "push": "pushes",
+    "test-pass": "tests",
+    "test-fail": "tests",
+}
+
+
+def touch_streak(st: dict, ts: float) -> None:
+    today = date.fromtimestamp(ts)
+    last = st.get("last_active_day")
+    if last == today.isoformat():
+        return
+    if last:
+        try:
+            gap = (today - date.fromisoformat(last)).days
+            st["streak"] = st.get("streak", 0) + 1 if gap == 1 else 1
+        except ValueError:
+            st["streak"] = 1
+    else:
+        st["streak"] = 1
+    st["last_active_day"] = today.isoformat()
+
+
+def short_hash(h: str | None) -> str:
+    return (h or "")[:7]
+
+
+def apply_event(st: dict, kind: str, *, repo: str | None = None,
+                commit_hash: str | None = None, label: str | None = None,
+                duration: float | None = None, ts: float | None = None) -> dict | None:
+    """Кормит питомца. Возвращает None, если событие — дубликат."""
+    if kind not in EVENT_EFFECTS:
+        raise ValueError(f"unknown event: {kind}")
+    ts = ts if ts is not None else time.time()
+
+    repo_path = Path(repo or os.getcwd()).resolve()
+    repo_name = repo_path.name or str(repo_path)
+    key = str(repo_path)
+
+    if kind == "commit" and commit_hash:
+        last_hash = st.get("repos", {}).get(key, {}).get("last_hash")
+        if last_hash == commit_hash:
+            return None
+
+    apply_decay(st, ts)
+    effect = EVENT_EFFECTS[kind]
+    st["satiety"] = clamp(st["satiety"] + effect["satiety"])
+    st["mood"] = clamp(st["mood"] + effect["mood"])
+    st["energy"] = clamp(st["energy"] + effect["energy"])
+    st["xp"] = max(0, int(st["xp"]) + effect["xp"])
+    touch_streak(st, ts)
+
+    counter = COUNTER_FOR.get(kind)
+    if counter:
+        st["counters"][counter] = st["counters"].get(counter, 0) + 1
+    if kind == "test-fail":
+        st["counters"]["fails"] = st["counters"].get("fails", 0) + 1
+
+    if kind == "commit":
+        st.setdefault("repos", {}).setdefault(key, {})["last_hash"] = commit_hash
+        text = f"коммит {short_hash(commit_hash)} в {repo_name}" if commit_hash else f"коммит в {repo_name}"
+    elif kind == "push":
+        text = f"пуш в {repo_name}"
+    elif kind == "test-pass":
+        name = label or "тесты"
+        text = f"{name} прошли" + (f" за {human_duration(duration)}" if duration is not None else "")
+    else:
+        name = label or "тесты"
+        text = f"{name} упали"
+
+    st["last_event"] = {"kind": kind, "text": text, "ts": ts}
+    st["last_seen"] = ts
+
+    before_level = level_for(st["xp"] - effect["xp"])
+    after_level = level_for(st["xp"])
+
+    return {
+        "kind": kind,
+        "reaction": random.choice(REACTIONS[kind]),
+        "effect": effect,
+        "text": text,
+        "leveled_up": after_level > before_level,
+        "level": after_level,
+        "repo": repo_name,
+    }
+
+
+def event_summary(result: dict) -> str:
+    effect = result["effect"]
+    parts = []
+    if effect["satiety"]:
+        parts.append(f"{effect['satiety']:+d} сытости")
+    if effect["mood"]:
+        parts.append(f"{effect['mood']:+d} настроения")
+    if effect["xp"]:
+        parts.append(f"{effect['xp']:+d} XP")
+    return " · ".join(parts)
+
+
+def print_hook_line(st: dict, result: dict) -> None:
+    text = f"  {red('♥')} {bold(st['name'])}: {event_summary(result)} · {result['text']}"
+    print(text)
+    if result["leveled_up"]:
+        print(f"  {magenta('★')} Новый уровень: {result['level']}!")
+
+
+# ────────────────────────────── команды ──────────────────────────────────────
+
+def cmd_status(args) -> int:
+    with state_lock():
+        st = load_state()
+        apply_decay(st)
+        save_state(st)
+    if args.plain:
+        print(render(st))
+        return 0
+    if sys.stdout.isatty():
+        animate(st, ["idle", "idle", "idle", "idle"], delay=0.13)
+    else:
+        print(render(st))
+    return 0
+
+
+def cmd_feed(args) -> int:
+    with state_lock():
+        st = load_state()
+        apply_decay(st)
+        today = today_str()
+        if st.get("snack_day") != today:
+            st["snack_day"] = today
+            st["snacks_today"] = 0
+
+        if st["satiety"] >= 92:
+            save_state(st)
+            print(f"  {yellow('…')} {st['name']} уже наелся. Дай ему настоящий коммит.")
+            return 0
+        if st.get("snacks_today", 0) >= 3:
+            save_state(st)
+            print(f"  {yellow('…')} Снеки на сегодня закончились (3/3).")
+            print(f"  {dim('Настоящая еда — коммиты и пуши.')}")
+            return 0
+
+        st["snacks_today"] = st.get("snacks_today", 0) + 1
+        st["counters"]["snacks"] = st["counters"].get("snacks", 0) + 1
+        st["satiety"] = clamp(st["satiety"] + 16)
+        st["mood"] = clamp(st["mood"] + 4)
+        st["energy"] = clamp(st["energy"] - 2)
+        st["xp"] = int(st["xp"]) + 2
+        st["last_seen"] = time.time()
+        save_state(st)
+
+    snack_note = f"(снеков сегодня: {st['snacks_today']}/3)"
+    print(f"  {green('▸')} {st['name']} хрустит снеком. +16 сытости {dim(snack_note)}")
+    animate(st, ["eat", "happy", "eat", "happy", "love"], delay=0.14)
+    return 0
+
+
+def cmd_pet(args) -> int:
+    with state_lock():
+        st = load_state()
+        apply_decay(st)
+        now = time.time()
+        cooldown = 10 * 60
+        left = cooldown - (now - float(st.get("last_pet") or 0))
+        if left > 0:
+            save_state(st)
+            mins = max(1, int(left // 60))
+            print(f"  {yellow('…')} {st['name']} уже наглажен. "
+                  f"Возвращайся через {mins} {plural(mins, 'минуту', 'минуты', 'минут')}.")
+            return 0
+
+        st["last_pet"] = now
+        st["mood"] = clamp(st["mood"] + 7)
+        st["energy"] = clamp(st["energy"] + 1)
+        st["xp"] = int(st["xp"]) + 2
+        st["counters"]["pets"] = st["counters"].get("pets", 0) + 1
+        st["last_seen"] = now
+        save_state(st)
+
+    phrases = [
+        "мурчит и жмурится.",
+        "довольно виляет хвостиком.",
+        "урчит, как старый ноутбук.",
+        "тает от удовольствия.",
+    ]
+    print(f"  {red('♥')} {st['name']} {random.choice(phrases)}")
+    animate(st, ["love", "happy", "love"], delay=0.18)
+    return 0
+
+
+def cmd_sleep(args) -> int:
+    with state_lock():
+        st = load_state()
+        apply_decay(st)
+        now = time.time()
+        cooldown = 3 * 3600
+        left = cooldown - (now - float(st.get("last_sleep") or 0))
+        if left > 0:
+            save_state(st)
+            h = max(1, int(left // 3600))
+            print(f"  {yellow('…')} {st['name']} недавно спал. "
+                  f"Следующий сон через {h} {plural(h, 'час', 'часа', 'часов')}.")
+            return 0
+        if st["energy"] >= 92:
+            save_state(st)
+            print(f"  {yellow('…')} {st['name']} бодр и не хочет спать.")
+            return 0
+
+        st["last_sleep"] = now
+        st["energy"] = clamp(st["energy"] + 45)
+        st["mood"] = clamp(st["mood"] + 3)
+        st["satiety"] = clamp(st["satiety"] - 3)
+        st["xp"] = int(st["xp"]) + 1
+        st["last_seen"] = now
+        save_state(st)
+
+    print(f"  {blue('z Z')} {st['name']} сопит. +45 энергии.")
+    animate(st, ["sleep", "sleep", "sleep"], delay=0.35)
+    return 0
+
+
+def cmd_name(args) -> int:
+    name = re.sub(r"[\x00-\x1f\x7f]", "", args.name).strip()[:18]
+    if not name:
+        print("  Имя не может быть пустым.", file=sys.stderr)
+        return 1
+    with state_lock():
+        st = load_state()
+        st["name"] = name
+        save_state(st)
+    print(f"  Теперь питомца зовут {bold(name)}.")
+    return 0
+
+
+def cmd_event(args) -> int:
+    with state_lock():
+        st = load_state()
+        result = apply_event(
+            st, args.kind,
+            repo=args.repo,
+            commit_hash=args.hash,
+            label=args.label,
+            duration=args.duration,
+        )
+        save_state(st)
+
+    if result is None:
+        if not args.quiet:
+            print(f"  {dim('Этот коммит уже учтён.')}", file=sys.stderr)
+        return 0
+
+    if args.hook:
+        if not args.quiet:
+            print_hook_line(st, result)
+        return 0
+
+    print(f"  {green('▸')} {result['reaction']}  {dim('(' + event_summary(result) + ')')}")
+    if result["leveled_up"]:
+        print(f"  {magenta('★')} Новый уровень: {result['level']}!")
+    animate(st, ["eat", "happy", "love"] if result["kind"] != "test-fail"
+            else ["sad", "critical", "sad"], delay=0.14)
+    return 0
+
+
+def cmd_test(args) -> int:
+    command = list(args.command)
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command:
+        print("  Использование: tama test -- <команда тестов>", file=sys.stderr)
+        return 2
+
+    print(f"  {dim('▸ Запускаю:')} {shlex.join(command)}")
+    started = time.time()
+    try:
+        rc = subprocess.call(command)
+    except FileNotFoundError:
+        print(f"  {red('✗')} Команда не найдена: {command[0]}", file=sys.stderr)
+        return 127
+    except KeyboardInterrupt:
+        print(f"\n  {yellow('…')} Тесты прерваны, Кодик не понял, что это было.")
+        return 130
+    duration = time.time() - started
+
+    label = args.label or "тесты"
+    with state_lock():
+        st = load_state()
+        result = apply_event(st, "test-pass" if rc == 0 else "test-fail",
+                             repo=os.getcwd(), label=label, duration=duration)
+        save_state(st)
+
+    if rc == 0:
+        print(f"  {green('✓')} {result['reaction']}  {dim('(' + event_summary(result) + ')')}")
+    else:
+        print(f"  {red('✗')} {result['reaction']}  {dim('(' + event_summary(result) + ')')}")
+    print(f"  {dim('Заняло: ' + human_duration(duration))}")
+    if result["leveled_up"]:
+        print(f"  {magenta('★')} Новый уровень: {result['level']}!")
+    return rc
+
+
+def git_head(repo: Path) -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=10,
+        )
+        return out.stdout.strip() if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def cmd_watch(args) -> int:
+    repo = Path(args.repo).resolve()
+    if git_head(repo) is None:
+        print(f"  {red('✗')} {repo} — не git-репозиторий (или в нём нет коммитов).", file=sys.stderr)
+        return 1
+
+    st = load_state()
+    key = str(repo)
+    last = st.get("repos", {}).get(key, {}).get("last_hash")
+    head = git_head(repo)
+    if last is None:
+        last = head  # старые коммиты не кормят
+
+    print(f"  {dim('▸')} Слежу за {bold(repo.name)}. Новые коммиты = еда. Ctrl+C — выход.")
+    try:
+        while True:
+            time.sleep(max(1, args.interval))
+            head = git_head(repo)
+            if head and head != last:
+                with state_lock():
+                    st = load_state()
+                    result = apply_event(st, "commit", repo=str(repo), commit_hash=head)
+                    save_state(st)
+                last = head
+                if result:
+                    print(f"  {green('▸')} {result['reaction']}  {dim('(' + event_summary(result) + ')')}")
+    except KeyboardInterrupt:
+        print(f"\n  {dim('Хватит следить. Пока!')}")
+        return 0
+
+
+PLAY_THOUGHTS = [
+    "Кодик размышляет о смысле рефакторинга…",
+    "Кодик видел твой TODO. Он всё понял.",
+    "Кодик считает, что тесты — это завтрак.",
+    "Кодик мечтает о зелёном CI.",
+    "Кодик проверяет, не забыл ли ты git push.",
+    "Кодик уважает твои commit message.",
+    "Кодик шепчет: «ещё один коммитик».",
+    "Кодик не любит force push. Совсем.",
+    "Кодик верит в тебя больше, чем в этот билд.",
+]
+
+
+def cmd_play(args) -> int:
+    st = load_state()
+    apply_decay(st)
+    entered = False
+    try:
+        if sys.stdout.isatty():
+            sys.stdout.write("\033[?1049h\033[?25l")
+            entered = True
+        i = 0
+        while True:
+            expr = None
+            if i % 47 in (0, 1, 2):
+                expr = "love"
+            elif i % 29 == 0:
+                expr = "happy"
+
+            cols = shutil.get_terminal_size().columns
+            pad = " " * max(0, (cols - 50) // 2)
+            body = render(st, i, expr)
+            thought = PLAY_THOUGHTS[(i // 12) % len(PLAY_THOUGHTS)]
+            footer = dim(("  Ctrl+C — выйти  ·  " + thought)[:max(10, cols - 2)])
+            screen = "\n".join(pad + line for line in body.split("\n"))
+            if entered:
+                sys.stdout.write("\033[H\033[2J" + screen + "\n\n" + pad + footer)
+                sys.stdout.flush()
+            else:
+                print(screen)
+                break
+
+            i += 1
+            time.sleep(0.38)
+            apply_decay(st)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if entered:
+            sys.stdout.write("\033[?25h\033[?1049l")
+            sys.stdout.flush()
+    print(f"  {dim('Кодик помахал лапкой.')}")
+    return 0
+
+
+def cmd_prompt(args) -> int:
+    st = load_state()
+    apply_decay(st)
+    faces = {
+        "happy": "◕‿◕",
+        "idle": "◕‿◕",
+        "sleep": "─‿─",
+        "sad": "◔︵◔",
+        "critical": "×︵×",
+    }
+    expr = expression_for(st)
+    pct = int(round(overall(st)))
+    text = f"{faces.get(expr, '◕‿◕')} {pct}%"
+    if args.plain:
+        print(text)
+    else:
+        print(pet_color(st)(text))
+    return 0
+
+
+def cmd_stats(args) -> int:
+    with state_lock():
+        st = load_state()
+        apply_decay(st)
+        save_state(st)
+    born = datetime.fromtimestamp(st["born"]).strftime("%d.%m.%Y")
+    level = level_for(st["xp"])
+    _, hi = xp_bounds(level)
+    c = st["counters"]
+    print()
+    print(f"  {bold(st['name'])}  {dim('·')}  родился {born} ({human_ago(st['born'])})")
+    print(f"  Уровень {level}  {dim('·')}  XP {st['xp']}" + ("" if level >= 42 else f" / {hi}"))
+    print(f"  Стрик: {st['streak']} {plural(st['streak'], 'день', 'дня', 'дней')}")
+    print(f"  Коммитов: {c['commits']}  {dim('·')}  Пушей: {c['pushes']}")
+    print(f"  Тестов: {c['tests']}  {dim('·')}  Упало: {c['fails']}")
+    print(f"  Погладили: {c['pets']}  {dim('·')}  Снеков: {c['snacks']}")
+    repos = st.get("repos", {})
+    if repos:
+        print(f"  {dim('Репозитории:')}")
+        for path in sorted(repos):
+            print(f"    {dim('·')} {path}")
+    print()
+    return 0
+
+
+def cmd_reset(args) -> int:
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("  Для сброса добавь --yes.", file=sys.stderr)
+            return 1
+        answer = input(f"  Точно забыть {load_state()['name']}? [y/N] ").strip().lower()
+        if answer not in ("y", "yes", "да", "д"):
+            print("  Ладно, живём дальше.")
+            return 0
+    try:
+        with state_lock():
+            STATE.unlink()
+    except FileNotFoundError:
+        pass
+    print("  Новый питомец уже ждёт. Привет, Кодик!")
+    return 0
+
+
+# ────────────────────────────── git-хуки ─────────────────────────────────────
+
+MARK_START = "# >>> tamagotchi >>>"
+MARK_END = "# <<< tamagotchi <<<"
+
+
+def hook_block(kind: str, extra: str = "") -> str:
+    script = Path(__file__).resolve()
+    python = sys.executable or "/usr/bin/env python3"
+    return f"""{MARK_START}
+# Кормит Кодика автоматически. Удали блок или запусти `tama uninstall-hooks`.
+tama_notify() {{
+  if command -v tama >/dev/null 2>&1; then
+    tama "$@" || true
+  elif [ -x "{script}" ]; then
+    "{python}" "{script}" "$@" || true
+  fi
+}}
+tama_notify event {kind} --repo "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"{extra} --hook
+{MARK_END}
+"""
+
+
+def git_hooks_dir(repo: Path) -> Path | None:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--git-path", "hooks"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    path = Path(out.stdout.strip())
+    return path if path.is_absolute() else (repo / path)
+
+
+def replace_block(text: str, block: str) -> str:
+    pattern = re.compile(re.escape(MARK_START) + r".*?" + re.escape(MARK_END) + r"\n?", re.S)
+    return pattern.sub(block, text)
+
+
+def install_one(hook_path: Path, block: str) -> None:
+    existing = hook_path.read_text(encoding="utf-8") if hook_path.exists() else ""
+    if existing.strip() and MARK_START not in existing:
+        backup = hook_path.with_name(hook_path.name + ".tamagotchi.bak")
+        if not backup.exists():
+            backup.write_text(existing, encoding="utf-8")
+    if MARK_START in existing:
+        new = replace_block(existing, block)
+    elif existing.startswith("#!"):
+        first, _, rest = existing.partition("\n")
+        new = first + "\n\n" + block + ("\n" + rest if rest else "")
+    else:
+        new = "#!/bin/sh\n\n" + block + ("\n" + existing if existing else "")
+    hook_path.write_text(new, encoding="utf-8")
+    hook_path.chmod(0o755)
+
+
+def cmd_install_hooks(args) -> int:
+    repo = Path(args.repo).resolve()
+    hooks_dir = git_hooks_dir(repo)
+    if hooks_dir is None:
+        print(f"  {red('✗')} {repo} — не git-репозиторий.", file=sys.stderr)
+        return 1
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+
+    install_one(hooks_dir / "post-commit",
+                hook_block("commit", ' --hash "$(git rev-parse HEAD 2>/dev/null)"'))
+    install_one(hooks_dir / "pre-push", hook_block("push"))
+
+    print(f"  {green('✓')} Хуки установлены в {dim(str(hooks_dir))}")
+    print(f"  {dim('Теперь каждый коммит и пуш кормят')} {bold(load_state()['name'])}.")
+    print(f"  {dim('Проверка: сделай коммит или запусти `tama status`.')}")
+    return 0
+
+
+def cmd_uninstall_hooks(args) -> int:
+    repo = Path(args.repo).resolve()
+    hooks_dir = git_hooks_dir(repo)
+    if hooks_dir is None:
+        print(f"  {red('✗')} {repo} — не git-репозиторий.", file=sys.stderr)
+        return 1
+
+    removed = 0
+    for name in ("post-commit", "pre-push"):
+        path = hooks_dir / name
+        if not path.exists():
+            continue
+        text = path.read_text(encoding="utf-8")
+        if MARK_START not in text:
+            continue
+        cleaned = replace_block(text, "").strip()
+        if cleaned in ("", "#!/bin/sh", "#!/usr/bin/env sh", "#!/bin/bash", "#!/usr/bin/env bash"):
+            path.unlink()
+        else:
+            path.write_text(cleaned + "\n", encoding="utf-8")
+        removed += 1
+
+    if removed:
+        print(f"  {green('✓')} Хуки убраны ({removed}). Бэкапы — рядом, с суффиксом .tamagotchi.bak")
+    else:
+        print("  Хуков тамагочи здесь нет.")
+    return 0
+
+
+# ────────────────────────────── CLI ──────────────────────────────────────────
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="tama",
+        description="Кодик — терминальный тамагочи, который живёт на коммитах и тестах.",
+        epilog=(
+            "Примеры:\n"
+            "  tama                       показать питомца\n"
+            "  tama play                  залипнуть на питомца\n"
+            "  tama test -- pytest -q     покормить, прогнав тесты\n"
+            "  tama install-hooks         кормить автоматически из git\n"
+            "  tama event commit          покормить вручную\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--version", action="version", version=f"tama {VERSION}")
+    parser.add_argument("--no-color", action="store_true", help="без цветов")
+    sub = parser.add_subparsers(dest="cmd")
+
+    p = sub.add_parser("status", help="показать статус (без анимации)")
+    p.add_argument("--plain", action="store_true", help="без анимации")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("play", help="анимированный питомец (Ctrl+C — выход)")
+    p.set_defaults(func=cmd_play)
+
+    p = sub.add_parser("feed", help="дать снек (3 в день)")
+    p.set_defaults(func=cmd_feed)
+
+    p = sub.add_parser("pet", help="погладить (кулдаун 10 минут)")
+    p.set_defaults(func=cmd_pet)
+
+    p = sub.add_parser("sleep", help="уложить спать и восстановить энергию")
+    p.set_defaults(func=cmd_sleep)
+
+    p = sub.add_parser("name", help="переименовать питомца")
+    p.add_argument("name")
+    p.set_defaults(func=cmd_name)
+
+    p = sub.add_parser("event", help="скормить питомцу событие")
+    p.add_argument("kind", choices=sorted(EVENT_EFFECTS))
+    p.add_argument("--repo", default=os.getcwd(), help="путь к репозиторию")
+    p.add_argument("--hash", default=None, help="хеш коммита (для дедупликации)")
+    p.add_argument("--label", default=None, help="название набора тестов")
+    p.add_argument("--duration", type=float, default=None, help="длительность тестов, сек")
+    p.add_argument("--hook", action="store_true", help="компактный вывод для git-хука")
+    p.add_argument("--quiet", action="store_true", help="ничего не печатать")
+    p.set_defaults(func=cmd_event)
+
+    p = sub.add_parser("test", help="запустить тесты и покормить по результату")
+    p.add_argument("-l", "--label", default=None, help="название набора тестов")
+    p.add_argument("command", nargs=argparse.REMAINDER,
+                   help="команда тестов (можно после --)")
+    p.set_defaults(func=cmd_test)
+
+    p = sub.add_parser("watch", help="следить за новыми коммитами в репозитории")
+    p.add_argument("--repo", default=os.getcwd())
+    p.add_argument("--interval", type=float, default=5.0, help="интервал опроса, сек")
+    p.set_defaults(func=cmd_watch)
+
+    p = sub.add_parser("install-hooks", help="установить git-хуки в репозиторий")
+    p.add_argument("--repo", default=os.getcwd())
+    p.set_defaults(func=cmd_install_hooks)
+
+    p = sub.add_parser("uninstall-hooks", help="убрать git-хуки")
+    p.add_argument("--repo", default=os.getcwd())
+    p.set_defaults(func=cmd_uninstall_hooks)
+
+    p = sub.add_parser("prompt", help="компактный статус для PS1")
+    p.add_argument("--plain", action="store_true")
+    p.set_defaults(func=cmd_prompt)
+
+    p = sub.add_parser("stats", help="подробная статистика")
+    p.set_defaults(func=cmd_stats)
+
+    p = sub.add_parser("reset", help="начать с нового питомца")
+    p.add_argument("--yes", action="store_true")
+    p.set_defaults(func=cmd_reset)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    global COLOR
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        pass
+
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    COLOR = _detect_color()
+    if getattr(args, "no_color", False):
+        COLOR = False
+
+    if not getattr(args, "cmd", None):
+        return cmd_status(argparse.Namespace(plain=False))
+
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        sys.exit(0)
+    except KeyboardInterrupt:
+        sys.exit(130)
