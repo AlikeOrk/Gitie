@@ -63,9 +63,9 @@ class TestDecay(unittest.TestCase):
         self.assertEqual(st["mood"], 0)
         self.assertGreaterEqual(st["energy"], 0)
 
-    def test_paused_pet_does_not_get_hungry(self):
+    def test_vacation_pet_does_not_get_hungry(self):
         now = time.time()
-        st = fresh_state(paused=True, satiety=50.0, mood=50.0, energy=50.0,
+        st = fresh_state(vacation=True, satiety=50.0, mood=50.0, energy=50.0,
                          last_seen=now - 100 * 3600)
         tama.apply_decay(st, now)
         self.assertEqual(st["satiety"], 50.0)
@@ -174,26 +174,31 @@ class TestStorage(TempHome):
         self.assertEqual(rc, 0)
         self.assertEqual(len(tama.load_state()["name"]), 18)
 
-    def test_pause_and_resume(self):
+    def test_vacation_and_back(self):
         import argparse
         import contextlib
         import io
         tama.save_state(fresh_state(satiety=42.0))
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(tama.cmd_pause(argparse.Namespace()), 0)
-        self.assertTrue(tama.load_state()["paused"])
+            self.assertEqual(tama.cmd_vacation(argparse.Namespace()), 0)
+        self.assertTrue(tama.load_state()["vacation"])
 
-        paused = tama.load_state()
-        frozen_satiety = paused["satiety"]
-        paused["last_seen"] = time.time() - 999999
-        tama.save_state(paused)
+        resting = tama.load_state()
+        frozen_satiety = resting["satiety"]
+        resting["last_seen"] = time.time() - 999999
+        tama.save_state(resting)
         loaded = tama.load_state()
         tama.apply_decay(loaded)
         self.assertEqual(loaded["satiety"], frozen_satiety)
 
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(tama.cmd_resume(argparse.Namespace()), 0)
-        self.assertFalse(tama.load_state()["paused"])
+            self.assertEqual(tama.cmd_back(argparse.Namespace()), 0)
+        self.assertFalse(tama.load_state()["vacation"])
+
+    def test_old_pause_field_migrates(self):
+        st = tama._merge_defaults({"paused": True})
+        self.assertTrue(st["vacation"])
+        self.assertNotIn("paused", st)
 
 
 class TestTestCommand(TempHome):

@@ -28,7 +28,7 @@ try:
 except ImportError:  # не-Linux: обойдёмся без блокировки
     fcntl = None
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 # ────────────────────────────── пути и состояние ─────────────────────────────
 
@@ -46,7 +46,7 @@ DEFAULT_STATE = {
     "streak": 0,
     "last_active_day": None,
     "last_event": None,
-    "paused": False,
+    "vacation": False,
     "last_pet": 0.0,
     "last_sleep": 0.0,
     "snack_day": None,
@@ -156,6 +156,10 @@ def overall(st: dict) -> float:
 # ────────────────────────────── хранилище ────────────────────────────────────
 
 def _merge_defaults(st: dict) -> dict:
+    # Совместимость со старой версией, где это называлось «паузой».
+    if "vacation" not in st and "paused" in st:
+        st["vacation"] = bool(st["paused"])
+    st.pop("paused", None)
     for key, value in DEFAULT_STATE.items():
         if key not in st:
             st[key] = json.loads(json.dumps(value))
@@ -223,8 +227,8 @@ def state_lock():
 def apply_decay(st: dict, now: float | None = None) -> dict:
     """Питомец худеет, пока тебя нет. Энергия восстанавливается во сне."""
     now = now if now is not None else time.time()
-    if st.get("paused"):
-        # На паузе время не идёт: возвращаемся к тем же значениям, что были.
+    if st.get("vacation"):
+        # В отпуске время не идёт: возвращаемся к тем же значениям, что были.
         st["last_seen"] = now
         return st
     last = float(st.get("last_seen") or now)
@@ -253,6 +257,8 @@ def apply_decay(st: dict, now: float | None = None) -> dict:
 
 
 def expression_for(st: dict) -> str:
+    if st.get("vacation"):
+        return "vacation"
     if st["satiety"] < 12 or st["mood"] < 12:
         return "critical"
     if st["mood"] < 28:
@@ -279,6 +285,8 @@ def mood_word(st: dict) -> str:
 
 
 def pet_color(st: dict):
+    if st.get("vacation"):
+        return orange
     if st["satiety"] < 12 or st["mood"] < 12:
         return red
     if st["mood"] < 30 or st["satiety"] < 25:
@@ -306,13 +314,17 @@ def sprite(st: dict, phase: int = 0, expr: str | None = None) -> list[str]:
         eyes, mouth = "─ ─", "ᴗ"
     elif expr == "love":
         eyes, mouth = "♥ ♥", "◡"
+    elif expr == "vacation":
+        eyes, mouth = "▬ ▬", "◡"
 
-    if phase % 8 == 3 and expr not in ("sleep", "critical", "eat"):
+    if phase % 8 == 3 and expr not in ("sleep", "critical", "eat", "vacation"):
         eyes = "- -"
 
     accessory = " " * 11
     level = level_for(st.get("xp", 0))
-    if expr == "sleep":
+    if expr == "vacation":
+        accessory = "☀".center(11)
+    elif expr == "sleep":
         accessory = "z Z".rjust(11)
     elif expr == "love":
         accessory = "♥".center(11)
@@ -349,8 +361,8 @@ def hearts(st: dict) -> str:
 
 
 def hint_for(st: dict) -> str:
-    if st.get("paused"):
-        return "Питомец на паузе. `tama resume` — разбудить, `tama pause` — снова усыпить."
+    if st.get("vacation"):
+        return "Кодик в отпуске: `tama back` — вернуть к коммитам, `tama vacation` — снова отдыхать."
     if st["satiety"] < 25:
         return "Совет: закоммить или запушь что-нибудь — Кодик проголодался."
     if st["mood"] < 30:
@@ -387,7 +399,7 @@ def render(st: dict, phase: int = 0, expr: str | None = None,
     header = (
         f"  {bold(st['name'])}  {dim('·')}  {dim('ур.')} {level}"
         f"  {dim('·')}  {dim('стрик:')} {streak_txt}  {hearts(st)}"
-        + (f"  {yellow('· на паузе')}" if st.get("paused") else "")
+        + (f"  {orange('· в отпуске')}" if st.get("vacation") else "")
     )
     lines.append("")
     lines.append(header)
@@ -615,6 +627,10 @@ def cmd_feed(args) -> int:
     with state_lock():
         st = load_state()
         apply_decay(st)
+        if st.get("vacation"):
+            save_state(st)
+            print(f"  {orange('☀')} {st['name']} в отпуске. Сначала `tama back`.")
+            return 0
         today = today_str()
         if st.get("snack_day") != today:
             st["snack_day"] = today
@@ -649,6 +665,10 @@ def cmd_pet(args) -> int:
     with state_lock():
         st = load_state()
         apply_decay(st)
+        if st.get("vacation"):
+            save_state(st)
+            print(f"  {orange('☀')} {st['name']} в отпуске. Сначала `tama back`.")
+            return 0
         now = time.time()
         cooldown = 10 * 60
         left = cooldown - (now - float(st.get("last_pet") or 0))
@@ -682,6 +702,10 @@ def cmd_sleep(args) -> int:
     with state_lock():
         st = load_state()
         apply_decay(st)
+        if st.get("vacation"):
+            save_state(st)
+            print(f"  {orange('☀')} {st['name']} в отпуске. Сначала `tama back`.")
+            return 0
         now = time.time()
         cooldown = 3 * 3600
         left = cooldown - (now - float(st.get("last_sleep") or 0))
@@ -709,24 +733,24 @@ def cmd_sleep(args) -> int:
     return 0
 
 
-def cmd_pause(args) -> int:
+def cmd_vacation(args) -> int:
     with state_lock():
         st = load_state()
         apply_decay(st)
-        st["paused"] = True
+        st["vacation"] = True
         save_state(st)
-    print(f"  {yellow('⏸')} {st['name']} на паузе. Часы остановлены, файлы на месте.")
-    print(f"  {dim('Разбудить: tama resume')}")
+    print(f"  {orange('☀')} {st['name']} уехал в отпуск. Часы остановлены, чемодан у двери.")
+    print(f"  {dim('Вернуть: tama back')}")
     return 0
 
 
-def cmd_resume(args) -> int:
+def cmd_back(args) -> int:
     with state_lock():
         st = load_state()
-        st["paused"] = False
+        st["vacation"] = False
         st["last_seen"] = time.time()
         save_state(st)
-    print(f"  {green('▸')} {st['name']} проснулся. Время снова идёт.")
+    print(f"  {green('▸')} {st['name']} вернулся из отпуска. Отдохнувший и готов к коммитам.")
     return 0
 
 
@@ -746,14 +770,25 @@ def cmd_name(args) -> int:
 def cmd_event(args) -> int:
     with state_lock():
         st = load_state()
-        result = apply_event(
-            st, args.kind,
-            repo=args.repo,
-            commit_hash=args.hash,
-            label=args.label,
-            duration=args.duration,
-        )
-        save_state(st)
+        on_vacation = bool(st.get("vacation"))
+        if on_vacation:
+            apply_decay(st)
+            save_state(st)
+            result = None
+        else:
+            result = apply_event(
+                st, args.kind,
+                repo=args.repo,
+                commit_hash=args.hash,
+                label=args.label,
+                duration=args.duration,
+            )
+            save_state(st)
+
+    if on_vacation:
+        if not (args.quiet or args.hook):
+            print(f"  {orange('☀')} {st['name']} в отпуске — событие отложено.")
+        return 0
 
     if result is None:
         if not args.quiet:
@@ -796,9 +831,19 @@ def cmd_test(args) -> int:
     label = args.label
     with state_lock():
         st = load_state()
-        result = apply_event(st, "test-pass" if rc == 0 else "test-fail",
-                             repo=os.getcwd(), label=label, duration=duration)
-        save_state(st)
+        if st.get("vacation"):
+            apply_decay(st)
+            save_state(st)
+            result = None
+        else:
+            result = apply_event(st, "test-pass" if rc == 0 else "test-fail",
+                                 repo=os.getcwd(), label=label, duration=duration)
+            save_state(st)
+
+    if result is None:
+        print(f"  {orange('☀')} {st['name']} в отпуске — угощение оставили на потом.")
+        print(f"  {dim('Заняло: ' + human_duration(duration))}")
+        return rc
 
     if rc == 0:
         print(f"  {green('✓')} {result['reaction']}  {dim('(' + event_summary(result) + ')')}")
@@ -903,7 +948,7 @@ def cmd_play(args) -> int:
         if entered:
             sys.stdout.write("\033[?25h\033[?1049l")
             sys.stdout.flush()
-    print(f"  {dim('Кодик помахал лапкой.')}")
+    print(f"  {dim('Кодик помахал лапкой' + (' из шезлонга.' if st.get('vacation') else '.'))}")
     return 0
 
 
@@ -916,6 +961,7 @@ def cmd_prompt(args) -> int:
         "sleep": "─‿─",
         "sad": "◔︵◔",
         "critical": "×︵×",
+        "vacation": "▬‿▬",
     }
     expr = expression_for(st)
     pct = int(round(overall(st)))
@@ -940,6 +986,8 @@ def cmd_stats(args) -> int:
     print(f"  {bold(st['name'])}  {dim('·')}  родился {born} ({human_ago(st['born'])})")
     print(f"  Уровень {level}  {dim('·')}  XP {st['xp']}" + ("" if level >= 42 else f" / {hi}"))
     print(f"  Стрик: {st['streak']} {plural(st['streak'], 'день', 'дня', 'дней')}")
+    if st.get("vacation"):
+        print(f"  Статус: {orange('в отпуске')} {dim('(часы остановлены)')}")
     print(f"  Коммитов: {c['commits']}  {dim('·')}  Пушей: {c['pushes']}")
     print(f"  Тестов: {c['tests']}  {dim('·')}  Упало: {c['fails']}")
     print(f"  Погладили: {c['pets']}  {dim('·')}  Снеков: {c['snacks']}")
@@ -1112,11 +1160,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("sleep", help="уложить спать и восстановить энергию")
     p.set_defaults(func=cmd_sleep)
 
-    p = sub.add_parser("pause", help="заморозить питомца (часы останавливаются)")
-    p.set_defaults(func=cmd_pause)
+    p = sub.add_parser("vacation", aliases=["pause"],
+                       help="отправить питомца в отпуск (часы останавливаются)")
+    p.set_defaults(func=cmd_vacation)
 
-    p = sub.add_parser("resume", help="разбудить питомца после паузы")
-    p.set_defaults(func=cmd_resume)
+    p = sub.add_parser("back", aliases=["resume"],
+                       help="вернуть питомца из отпуска")
+    p.set_defaults(func=cmd_back)
 
     p = sub.add_parser("name", help="переименовать питомца")
     p.add_argument("name")
