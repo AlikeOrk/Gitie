@@ -79,9 +79,12 @@ class TestEvents(TempHome):
         st = fresh_state()
         tama.apply_event(st, "commit", repo=self.tmp.name, commit_hash="abc1234")
         before = st["satiety"]
+        xp_before = st["xp"]
         result = tama.apply_event(st, "commit", repo=self.tmp.name, commit_hash="abc1234")
         self.assertIsNone(result)
-        self.assertEqual(st["satiety"], before)
+        self.assertLessEqual(st["satiety"], before)
+        self.assertEqual(st["xp"], xp_before)
+        self.assertEqual(st["counters"]["commits"], 1)
 
     def test_push_is_a_big_meal(self):
         st = fresh_state()

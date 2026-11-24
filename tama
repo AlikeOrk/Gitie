@@ -518,12 +518,13 @@ def apply_event(st: dict, kind: str, *, repo: str | None = None,
     repo_name = repo_path.name or str(repo_path)
     key = str(repo_path)
 
+    apply_decay(st, ts)
+
     if kind == "commit" and commit_hash:
         last_hash = st.get("repos", {}).get(key, {}).get("last_hash")
         if last_hash == commit_hash:
             return None
 
-    apply_decay(st, ts)
     effect = EVENT_EFFECTS[kind]
     st["satiety"] = clamp(st["satiety"] + effect["satiety"])
     st["mood"] = clamp(st["mood"] + effect["mood"])
@@ -543,10 +544,10 @@ def apply_event(st: dict, kind: str, *, repo: str | None = None,
     elif kind == "push":
         text = f"пуш в {repo_name}"
     elif kind == "test-pass":
-        name = label or "тесты"
+        name = f"тесты «{label}»" if label else "тесты"
         text = f"{name} прошли" + (f" за {human_duration(duration)}" if duration is not None else "")
     else:
-        name = label or "тесты"
+        name = f"тесты «{label}»" if label else "тесты"
         text = f"{name} упали"
 
     st["last_event"] = {"kind": kind, "text": text, "ts": ts}
@@ -763,7 +764,7 @@ def cmd_test(args) -> int:
         return 130
     duration = time.time() - started
 
-    label = args.label or "тесты"
+    label = args.label
     with state_lock():
         st = load_state()
         result = apply_event(st, "test-pass" if rc == 0 else "test-fail",
@@ -804,7 +805,7 @@ def cmd_watch(args) -> int:
     if last is None:
         last = head  # старые коммиты не кормят
 
-    print(f"  {dim('▸')} Слежу за {bold(repo.name)}. Новые коммиты = еда. Ctrl+C — выход.")
+    print(f"  {dim('▸')} Слежу за {bold(repo.name)}. Новые коммиты = еда. Ctrl+C — выход.", flush=True)
     try:
         while True:
             time.sleep(max(1, args.interval))
@@ -816,7 +817,7 @@ def cmd_watch(args) -> int:
                     save_state(st)
                 last = head
                 if result:
-                    print(f"  {green('▸')} {result['reaction']}  {dim('(' + event_summary(result) + ')')}")
+                    print(f"  {green('▸')} {result['reaction']}  {dim('(' + event_summary(result) + ')')}", flush=True)
     except KeyboardInterrupt:
         print(f"\n  {dim('Хватит следить. Пока!')}")
         return 0
