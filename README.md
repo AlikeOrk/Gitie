@@ -4,7 +4,7 @@
 тесты — получил десерт. Не пушишь неделю — сидит грустный и укоризненно смотрит
 курсором.
 
-Проект называется **Gitie**, команда — `tama`, питомца по умолчанию тоже зовут
+Проект называется **Gitie**, команда — `gitie`, питомца по умолчанию тоже зовут
 Gitie.
 
 ```
@@ -31,15 +31,15 @@ Gitie.
 ```bash
 git clone https://github.com/AlikeOrk/Gitie.git
 cd Gitie
-./tama                 # посмотреть на питомца
-./tama install-hooks   # кормить автоматически из git
-./tama play            # залипнуть (Ctrl+C — выход)
+./gitie                 # посмотреть на питомца
+./gitie install-hooks   # кормить автоматически из git
+./gitie play            # залипнуть (Ctrl+C — выход)
 ```
 
-Чтобы `tama` была доступна из любого места:
+Чтобы `gitie` была доступна из любого места:
 
 ```bash
-ln -s "$PWD/tama" ~/.local/bin/tama
+ln -s "$PWD/gitie" ~/.local/bin/gitie
 ```
 
 Нужен только Python 3.8+ и git. Никаких зависимостей.
@@ -52,7 +52,7 @@ ln -s "$PWD/tama" ~/.local/bin/tama
 | пуш | +24 | +12 | +25 |
 | тесты прошли | +9 | +9 | +15 |
 | тесты упали | +2 | −9 | +4 |
-| снек (`tama feed`) | +16 | +4 | +2 |
+| снек (`gitie feed`) | +16 | +4 | +2 |
 
 Снеков — не больше трёх в день, чтобы не читерить. Настоящая еда — это коммиты.
 
@@ -64,46 +64,46 @@ ln -s "$PWD/tama" ~/.local/bin/tama
 
 | Команда | Что делает |
 |---|---|
-| `tama` | показать питомца (с лёгкой анимацией) |
-| `tama status` | статус без анимации |
-| `tama play` | полноэкранный питомец, который живёт своей жизнью |
-| `tama feed` | дать снек (3 в день) |
-| `tama pet` | погладить (кулдаун 10 минут) |
-| `tama sleep` | уложить спать, +45 энергии |
-| `tama vacation` | отправить в отпуск: время и голод останавливаются |
-| `tama back` | вернуть из отпуска |
-| `tama name <имя>` | переименовать |
-| `tama test -- <команда>` | запустить тесты и покормить по результату |
-| `tama event commit` | покормить вручную |
-| `tama watch --repo .` | следить за новыми коммитами без хуков |
-| `tama install-hooks [--repo .]` | поставить git-хуки |
-| `tama uninstall-hooks` | убрать хуки |
-| `tama prompt` | компактный статус для PS1 |
-| `tama stats` | подробная статистика |
-| `tama reset` | начать с нового питомца |
+| `gitie` | показать питомца (с лёгкой анимацией) |
+| `gitie status` | статус без анимации |
+| `gitie play` | полноэкранный питомец, который живёт своей жизнью |
+| `gitie feed` | дать снек (3 в день) |
+| `gitie pet` | погладить (кулдаун 10 минут) |
+| `gitie sleep` | уложить спать, +45 энергии |
+| `gitie vacation` | отправить в отпуск: время и голод останавливаются |
+| `gitie back` | вернуть из отпуска |
+| `gitie name <имя>` | переименовать |
+| `gitie test -- <команда>` | запустить тесты и покормить по результату |
+| `gitie event commit` | покормить вручную |
+| `gitie watch --repo .` | следить за новыми коммитами без хуков |
+| `gitie install-hooks [--repo .]` | поставить git-хуки |
+| `gitie uninstall-hooks` | убрать хуки |
+| `gitie prompt` | компактный статус для PS1 |
+| `gitie stats` | подробная статистика |
+| `gitie reset` | начать с нового питомца |
 
 Примеры:
 
 ```bash
-tama test -- pytest -q
-tama test -- npm test
-tama test -- python3 -m unittest discover -s tests -v
-tama event push --repo .
-tama watch --repo ~/project --interval 10
+gitie test -- pytest -q
+gitie test -- npm test
+gitie test -- python3 -m unittest discover -s tests -v
+gitie event push --repo .
+gitie watch --repo ~/project --interval 10
 ```
 
 ## Git-хуки
 
-`tama install-hooks` добавляет два хука в текущий репозиторий:
+`gitie install-hooks` добавляет два хука в текущий репозиторий:
 
 - `post-commit` — кормит за каждый коммит;
 - `pre-push` — кормит за пуш.
 
 Хуки аккуратно вставляются в существующие файлы (старые сохраняются в
-`*.tamagotchi.bak`) и не ломают git, если `tama` вдруг недоступна. Убрать —
-`tama uninstall-hooks`.
+`*.gitie.bak`) и не ломают git, если `gitie` вдруг недоступна. Убрать —
+`gitie uninstall-hooks`.
 
-Если хуки ставить не хочется, можно запустить `tama watch` в отдельном окне:
+Если хуки ставить не хочется, можно запустить `gitie watch` в отдельном окне:
 он следит за `git log` и кормит питомца при новых коммитах.
 
 ## Питомец в приглашении шелла
@@ -111,41 +111,41 @@ tama watch --repo ~/project --interval 10
 Добавь в `~/.bashrc`:
 
 ```bash
-PS1='$(TAMA_FORCE_COLOR=1 tama prompt 2>/dev/null) \w \$ '
+PS1='$(GITIE_FORCE_COLOR=1 gitie prompt 2>/dev/null) \w \$ '
 ```
 
 Будет что-то вроде `◕‿◕ 81% ~/project $`. Если терминал не умеет цвета в
-подстановке, убери `TAMA_FORCE_COLOR=1`.
+подстановке, убери `GITIE_FORCE_COLOR=1`.
 
 ## Отпуск
 
 Если питомец надоел, но удалять его жалко — отправь его в отпуск:
 
 ```bash
-tama vacation
+gitie vacation
 ```
 
 Gitie надевает очки, ставит чемодан у двери, и часы останавливаются: сколько бы
 времени ни прошло, при следующем запуске сытость и настроение будут теми же.
 Ничего не работает в фоне — `vacation` просто ставит флаг в файле состояния.
-Вернуть к коммитам: `tama back` (старые команды `pause` и `resume` тоже работают).
+Вернуть к коммитам: `gitie back` (старые команды `pause` и `resume` тоже работают).
 
 ## Где живёт питомец
 
-Всё состояние — в `~/.tamagotchi/state.json`. Можно переселить:
+Всё состояние — в `~/.gitie/state.json`. Можно переселить:
 
 ```bash
-TAMA_HOME=/path/to/folder tama
+GITIE_HOME=/path/to/folder gitie
 ```
 
-Цвета отключаются через `NO_COLOR=1` или `tama --no-color ...`.
+Цвета отключаются через `NO_COLOR=1` или `gitie --no-color ...`.
 
 ## Тесты проекта
 
 ```bash
 python3 -m unittest discover -s tests -v
 # или сразу с кормлением:
-./tama test -- python3 -m unittest discover -s tests -v
+./gitie test -- python3 -m unittest discover -s tests -v
 ```
 
 ## Идеи на будущее

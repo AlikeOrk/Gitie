@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """Gitie — терминальный тамагочи, который живёт на твоих коммитах и тестах.
 
-Питомец хранится в ~/.tamagotchi/state.json.
+Питомец хранится в ~/.gitie/state.json.
 Пушишь код — он сыт. Не пушишь — грустит.
 """
 
@@ -28,11 +28,11 @@ try:
 except ImportError:  # не-Linux: обойдёмся без блокировки
     fcntl = None
 
-VERSION = "1.3.0"
+VERSION = "2.0.0"
 
 # ────────────────────────────── пути и состояние ─────────────────────────────
 
-HOME = Path(os.environ.get("TAMA_HOME", Path.home() / ".tamagotchi"))
+HOME = Path(os.environ.get("GITIE_HOME", Path.home() / ".gitie"))
 STATE = HOME / "state.json"
 
 DEFAULT_STATE = {
@@ -70,7 +70,7 @@ COLOR = True
 def _detect_color() -> bool:
     if os.environ.get("NO_COLOR"):
         return False
-    if os.environ.get("TAMA_FORCE_COLOR"):
+    if os.environ.get("GITIE_FORCE_COLOR"):
         return True
     try:
         return sys.stdout.isatty()
@@ -362,15 +362,15 @@ def hearts(st: dict) -> str:
 
 def hint_for(st: dict) -> str:
     if st.get("vacation"):
-        return "Gitie в отпуске: `tama back` — вернуть к коммитам, `tama vacation` — снова отдыхать."
+        return "Gitie в отпуске: `gitie back` — вернуть к коммитам, `gitie vacation` — снова отдыхать."
     if st["satiety"] < 25:
         return "Совет: закоммить или запушь что-нибудь — Gitie проголодался."
     if st["mood"] < 30:
-        return "Совет: погладь Gitie (`tama pet`) или прогони тесты."
+        return "Совет: погладь Gitie (`gitie pet`) или прогони тесты."
     if st["energy"] < 20:
-        return "Совет: `tama sleep` — Gitie нужно поспать."
+        return "Совет: `gitie sleep` — Gitie нужно поспать."
     if not st.get("last_event"):
-        return "Совет: `tama install-hooks` — и питомец будет есть сам."
+        return "Совет: `gitie install-hooks` — и питомец будет есть сам."
     if st["streak"] >= 3:
         return "Стрик горит. Не разрывай цепочку!"
     return "Gitie сыт и доволен. Так держать."
@@ -629,7 +629,7 @@ def cmd_feed(args) -> int:
         apply_decay(st)
         if st.get("vacation"):
             save_state(st)
-            print(f"  {orange('☀')} {st['name']} в отпуске. Сначала `tama back`.")
+            print(f"  {orange('☀')} {st['name']} в отпуске. Сначала `gitie back`.")
             return 0
         today = today_str()
         if st.get("snack_day") != today:
@@ -667,7 +667,7 @@ def cmd_pet(args) -> int:
         apply_decay(st)
         if st.get("vacation"):
             save_state(st)
-            print(f"  {orange('☀')} {st['name']} в отпуске. Сначала `tama back`.")
+            print(f"  {orange('☀')} {st['name']} в отпуске. Сначала `gitie back`.")
             return 0
         now = time.time()
         cooldown = 10 * 60
@@ -704,7 +704,7 @@ def cmd_sleep(args) -> int:
         apply_decay(st)
         if st.get("vacation"):
             save_state(st)
-            print(f"  {orange('☀')} {st['name']} в отпуске. Сначала `tama back`.")
+            print(f"  {orange('☀')} {st['name']} в отпуске. Сначала `gitie back`.")
             return 0
         now = time.time()
         cooldown = 3 * 3600
@@ -740,7 +740,7 @@ def cmd_vacation(args) -> int:
         st["vacation"] = True
         save_state(st)
     print(f"  {orange('☀')} {st['name']} уехал в отпуск. Часы остановлены, чемодан у двери.")
-    print(f"  {dim('Вернуть: tama back')}")
+    print(f"  {dim('Вернуть: gitie back')}")
     return 0
 
 
@@ -813,7 +813,7 @@ def cmd_test(args) -> int:
     if command and command[0] == "--":
         command = command[1:]
     if not command:
-        print("  Использование: tama test -- <команда тестов>", file=sys.stderr)
+        print("  Использование: gitie test -- <команда тестов>", file=sys.stderr)
         return 2
 
     print(f"  {dim('▸ Запускаю:')} {shlex.join(command)}")
@@ -1020,23 +1020,23 @@ def cmd_reset(args) -> int:
 
 # ────────────────────────────── git-хуки ─────────────────────────────────────
 
-MARK_START = "# >>> tamagotchi >>>"
-MARK_END = "# <<< tamagotchi <<<"
+MARK_START = "# >>> gitie >>>"
+MARK_END = "# <<< gitie <<<"
 
 
 def hook_block(kind: str, extra: str = "") -> str:
     script = Path(__file__).resolve()
     python = sys.executable or "/usr/bin/env python3"
     return f"""{MARK_START}
-# Кормит Gitie автоматически. Удали блок или запусти `tama uninstall-hooks`.
-tama_notify() {{
-  if command -v tama >/dev/null 2>&1; then
-    tama "$@" || true
+# Кормит Gitie автоматически. Удали блок или запусти `gitie uninstall-hooks`.
+gitie_notify() {{
+  if command -v gitie >/dev/null 2>&1; then
+    gitie "$@" || true
   elif [ -x "{script}" ]; then
     "{python}" "{script}" "$@" || true
   fi
 }}
-tama_notify event {kind} --repo "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"{extra} --hook
+gitie_notify event {kind} --repo "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"{extra} --hook
 {MARK_END}
 """
 
@@ -1063,7 +1063,7 @@ def replace_block(text: str, block: str) -> str:
 def install_one(hook_path: Path, block: str) -> None:
     existing = hook_path.read_text(encoding="utf-8") if hook_path.exists() else ""
     if existing.strip() and MARK_START not in existing:
-        backup = hook_path.with_name(hook_path.name + ".tamagotchi.bak")
+        backup = hook_path.with_name(hook_path.name + ".gitie.bak")
         if not backup.exists():
             backup.write_text(existing, encoding="utf-8")
     if MARK_START in existing:
@@ -1091,7 +1091,7 @@ def cmd_install_hooks(args) -> int:
 
     print(f"  {green('✓')} Хуки установлены в {dim(str(hooks_dir))}")
     print(f"  {dim('Теперь каждый коммит и пуш кормят')} {bold(load_state()['name'])}.")
-    print(f"  {dim('Проверка: сделай коммит или запусти `tama status`.')}")
+    print(f"  {dim('Проверка: сделай коммит или запусти `gitie status`.')}")
     return 0
 
 
@@ -1118,7 +1118,7 @@ def cmd_uninstall_hooks(args) -> int:
         removed += 1
 
     if removed:
-        print(f"  {green('✓')} Хуки убраны ({removed}). Бэкапы — рядом, с суффиксом .tamagotchi.bak")
+        print(f"  {green('✓')} Хуки убраны ({removed}). Бэкапы — рядом, с суффиксом .gitie.bak")
     else:
         print("  Хуков тамагочи здесь нет.")
     return 0
@@ -1128,19 +1128,19 @@ def cmd_uninstall_hooks(args) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="tama",
+        prog="gitie",
         description="Gitie — терминальный тамагочи, который живёт на коммитах и тестах.",
         epilog=(
             "Примеры:\n"
-            "  tama                       показать питомца\n"
-            "  tama play                  залипнуть на питомца\n"
-            "  tama test -- pytest -q     покормить, прогнав тесты\n"
-            "  tama install-hooks         кормить автоматически из git\n"
-            "  tama event commit          покормить вручную\n"
+            "  gitie                       показать питомца\n"
+            "  gitie play                  залипнуть на питомца\n"
+            "  gitie test -- pytest -q     покормить, прогнав тесты\n"
+            "  gitie install-hooks         кормить автоматически из git\n"
+            "  gitie event commit          покормить вручную\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--version", action="version", version=f"tama {VERSION}")
+    parser.add_argument("--version", action="version", version=f"gitie {VERSION}")
     parser.add_argument("--no-color", action="store_true", help="без цветов")
     sub = parser.add_subparsers(dest="cmd")
 

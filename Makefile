@@ -6,13 +6,13 @@ test:
 	$(PYTHON) -m unittest discover -s tests -v
 
 status:
-	./tama status
+	./gitie status
 
 play:
-	./tama play
+	./gitie play
 
 hooks:
-	./tama install-hooks --repo .
+	./gitie install-hooks --repo .
 
 uninstall-hooks:
-	./tama uninstall-hooks --repo .
+	./gitie uninstall-hooks --repo .
