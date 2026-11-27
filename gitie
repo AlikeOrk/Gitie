@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -28,7 +29,7 @@ try:
 except ImportError:  # не-Linux: обойдёмся без блокировки
     fcntl = None
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 # ────────────────────────────── пути и состояние ─────────────────────────────
 
@@ -93,6 +94,66 @@ def blue(s):     return paint(s, "38;5;111")
 def magenta(s):  return paint(s, "38;5;213")
 def dim(s):      return paint(s, "2")
 def bold(s):     return paint(s, "1")
+
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?:]*[A-Za-z]")
+
+
+def char_width(ch: str) -> int:
+    """Ширина символа в терминале (кириллица и блоки — 1, CJK — 2)."""
+    if unicodedata.combining(ch):
+        return 0
+    if unicodedata.east_asian_width(ch) in ("W", "F"):
+        return 2
+    return 1
+
+
+def display_width(text: str) -> int:
+    return sum(char_width(ch) for ch in ANSI_RE.sub("", text))
+
+
+def truncate_display(text: str, width: int) -> str:
+    """Обрезает строку по видимой ширине, не считая ANSI-коды."""
+    if width <= 0:
+        return ""
+    out: list[str] = []
+    used = 0
+    i = 0
+    while i < len(text):
+        match = ANSI_RE.match(text, i)
+        if match:
+            out.append(match.group(0))
+            i = match.end()
+            continue
+        ch = text[i]
+        w = char_width(ch)
+        if used + w > width:
+            break
+        out.append(ch)
+        used += w
+        i += 1
+    result = "".join(out)
+    if COLOR and "\033[" in text:
+        result += "\033[0m"
+    return result
+
+
+def ellipsize(text: str, width: int) -> str:
+    """Обрезает строку по видимой ширине, добавляя многоточие."""
+    if width <= 0:
+        return ""
+    if display_width(text) <= width:
+        return text
+    if width == 1:
+        return "…"
+    return truncate_display(text, width - 1) + "…"
+
+
+def center_line(text: str, width: int, ellipsis: bool = False) -> str:
+    """Центрирует строку в заданной видимой ширине и обрезает лишнее."""
+    text = ellipsize(text, width) if ellipsis else truncate_display(text, width)
+    pad = max(0, (width - display_width(text)) // 2)
+    return " " * pad + text
 
 
 # ────────────────────────────── утилиты ──────────────────────────────────────
@@ -414,7 +475,8 @@ def render(st: dict, phase: int = 0, expr: str | None = None,
         xp_txt = "MAX"
     else:
         xp_txt = f"{st['xp']} / {hi}"
-    lines.append(f"  {mood_word(st)}  {dim('·')}  {dim('XP')} {xp_txt}")
+    mood_txt = "в отпуске" if st.get("vacation") else mood_word(st)
+    lines.append(f"  {mood_txt}  {dim('·')}  {dim('XP')} {xp_txt}")
 
     ev = st.get("last_event")
     if ev:
@@ -910,6 +972,155 @@ PLAY_THOUGHTS = [
 ]
 
 
+def _chip(label: str, value: float) -> str:
+    if value >= 60:
+        color = green
+    elif value >= 30:
+        color = yellow
+    else:
+        color = red
+    return f"{dim(label)} {color(str(int(round(value))))}"
+
+
+def face_text(st: dict, expr: str | None = None) -> str:
+    """Однострочная мордочка для узких терминалов."""
+    faces = {
+        "happy": "◕‿◕",
+        "idle": "◕‿◕",
+        "eat": "◕‿◕",
+        "love": "♥‿♥",
+        "sleep": "─‿─",
+        "sad": "◔︵◔",
+        "critical": "×︵×",
+        "vacation": "▬‿▬",
+    }
+    return faces.get(expr or expression_for(st), "◕‿◕")
+
+
+def build_play(st: dict, phase: int = 0, expr: str | None = None,
+               cols: int = 80, rows: int = 24, frame: int = 0):
+    """Собирает кадр под текущий размер терминала.
+
+    Возвращает (строки, отступ сверху, строка футера или None).
+    Всё уже обрезано по ширине, чтобы терминал не переносил строки.
+    """
+    cols = max(1, int(cols))
+    rows = max(1, int(rows))
+    # Последний столбец не используем: иначе терминал может перенести строку.
+    width = max(1, cols - 1)
+    show_footer = rows >= 8 and width >= 14
+    content_rows = max(0, rows - (1 if show_footer else 0))
+
+    if st.get("vacation"):
+        expr = "vacation"
+
+    color = pet_color(st)
+    level = level_for(st["xp"])
+    vacation = bool(st.get("vacation"))
+    mood_txt = "в отпуске" if vacation else mood_word(st)
+    pct = int(round(overall(st)))
+
+    streak = st.get("streak", 0)
+    if streak:
+        streak_txt = orange(f"{streak} {plural(streak, 'день', 'дня', 'дней')}")
+    else:
+        streak_txt = dim("нет")
+
+    header_full = (
+        f"{bold(st['name'])}  {dim('·')}  {dim('ур.')} {level}"
+        f"  {dim('·')}  {dim('стрик:')} {streak_txt}  {hearts(st)}"
+    )
+    if vacation:
+        header_full += f"  {orange('· в отпуске')}"
+
+    header_compact = f"{bold(st['name'])} {dim('·')} {pct}% {dim('·')} {mood_txt}"
+    stats_compact = "  ·  ".join((
+        _chip("С", st["satiety"]),
+        _chip("Н", st["mood"]),
+        _chip("Э", st["energy"]),
+    ))
+    if vacation:
+        stats_compact += f"  {orange('☀')}"
+    stats_tiny = (
+        f"{dim('С')}{int(round(st['satiety']))} "
+        f"{dim('Н')}{int(round(st['mood']))} "
+        f"{dim('Э')}{int(round(st['energy']))}"
+    )
+    header_short = f"{bold(st['name'])} {pct}%"
+    header_line = header_compact if display_width(header_compact) <= width else header_short
+    stats_line = stats_compact if display_width(stats_compact) <= width else stats_tiny
+
+    _, hi = xp_bounds(level)
+    xp_txt = "MAX" if level >= 42 else f"{st['xp']} / {hi}"
+    status_full = f"{mood_txt}  {dim('·')}  {dim('XP')} {xp_txt}"
+
+    ev = st.get("last_event")
+    if ev:
+        last = (f"{dim('Последнее:')} {ev.get('text', '')} "
+                f"{dim('(' + human_ago(ev.get('ts', 0)) + ')')}")
+    else:
+        last = dim("Пока ничего. Сделай первый коммит!")
+
+    sprite_lines = [color(center_line(line, width)) for line in sprite(st, phase, expr)]
+    face = color(face_text(st, expr))
+    lines: list[str] = []
+
+    if content_rows >= 14 and width >= 50:
+        # Полный режим: спрайт, заголовок, шкалы, статус, последнее событие.
+        lines += sprite_lines
+        lines.append("")
+        lines.append(center_line(
+            header_full if display_width(header_full) <= width else header_line,
+            width, ellipsis=True))
+        lines.append(center_line(dim("─" * min(44, width)), width))
+        for label, value in (("Сытость", st["satiety"]),
+                             ("Настроение", st["mood"]),
+                             ("Энергия", st["energy"])):
+            lines.append(center_line(f"{label:<11}{bar(value)} {int(round(value)):>3}", width))
+        lines.append(center_line(dim("─" * min(44, width)), width))
+        lines.append(center_line(status_full, width, ellipsis=True))
+        lines.append(center_line(last, width, ellipsis=True))
+    elif content_rows >= 9 and width >= 30:
+        # Компактный режим: спрайт + две строки текста.
+        lines += sprite_lines
+        lines.append("")
+        lines.append(center_line(header_line, width, ellipsis=True))
+        lines.append(center_line(stats_line, width, ellipsis=True))
+        lines.append(center_line(status_full, width, ellipsis=True))
+        lines.append(center_line(last, width, ellipsis=True))
+    elif content_rows >= 6 and width >= 13:
+        # Мини-режим: только спрайт и самое важное.
+        lines += sprite_lines
+        lines.append(center_line(header_line, width, ellipsis=True))
+        lines.append(center_line(stats_line, width, ellipsis=True))
+        lines.append(center_line(status_full, width, ellipsis=True))
+    elif width >= 13 and content_rows >= 3:
+        # Микро-режим: однострочная мордочка вместо спрайта.
+        lines.append(center_line(face, width))
+        lines.append(center_line(header_line, width, ellipsis=True))
+        lines.append(center_line(stats_line, width, ellipsis=True))
+    elif width >= 8 and content_rows >= 2:
+        lines.append(center_line(f"{face} {pct}%", width, ellipsis=True))
+        lines.append(center_line(bold(st["name"]), width, ellipsis=True))
+        lines.append(center_line(stats_tiny, width, ellipsis=True))
+    else:
+        lines.append(center_line(f"{face} {pct}%", width, ellipsis=True))
+        lines.append(center_line(stats_tiny, width, ellipsis=True))
+
+    lines = lines[:content_rows]
+    top = max(0, (content_rows - len(lines)) // 2)
+
+    footer = None
+    if show_footer:
+        footer_text = "Ctrl+C — выйти"
+        if width >= 58:
+            thought = PLAY_THOUGHTS[(frame // 12) % len(PLAY_THOUGHTS)]
+            footer_text += "  ·  " + thought
+        footer = dim(center_line(footer_text, width, ellipsis=True))
+
+    return lines, top, footer
+
+
 def cmd_play(args) -> int:
     st = load_state()
     apply_decay(st)
@@ -920,24 +1131,40 @@ def cmd_play(args) -> int:
             entered = True
         i = 0
         while True:
-            expr = None
-            if i % 47 in (0, 1, 2):
-                expr = "love"
-            elif i % 29 == 0:
-                expr = "happy"
-
-            cols = shutil.get_terminal_size().columns
-            pad = " " * max(0, (cols - 50) // 2)
-            body = render(st, i, expr)
-            thought = PLAY_THOUGHTS[(i // 12) % len(PLAY_THOUGHTS)]
-            footer = dim(("  Ctrl+C — выйти  ·  " + thought)[:max(10, cols - 2)])
-            screen = "\n".join(pad + line for line in body.split("\n"))
             if entered:
-                sys.stdout.write("\033[H\033[2J" + screen + "\n\n" + pad + footer)
-                sys.stdout.flush()
+                size = shutil.get_terminal_size(fallback=(80, 24))
+                cols, rows = size.columns, size.lines
             else:
-                print(screen)
+                cols, rows = 80, 24
+
+            expr = None
+            if not st.get("vacation"):
+                if i % 47 in (0, 1, 2):
+                    expr = "love"
+                elif i % 29 == 0:
+                    expr = "happy"
+
+            lines, top, footer = build_play(st, i, expr, cols, rows, i)
+            if not entered:
+                print("\n".join(lines))
+                if footer:
+                    print(footer)
                 break
+
+            out = ["\033[H"]
+            out.extend("\033[2K\n" for _ in range(top))
+            for n, line in enumerate(lines):
+                out.append(line)
+                out.append("\033[K")
+                if n < len(lines) - 1:
+                    out.append("\n")
+            out.append("\033[J")
+            if footer:
+                out.append(f"\033[{rows};1H")
+                out.append(footer)
+                out.append("\033[K")
+            sys.stdout.write("".join(out))
+            sys.stdout.flush()
 
             i += 1
             time.sleep(0.38)
@@ -955,17 +1182,9 @@ def cmd_play(args) -> int:
 def cmd_prompt(args) -> int:
     st = load_state()
     apply_decay(st)
-    faces = {
-        "happy": "◕‿◕",
-        "idle": "◕‿◕",
-        "sleep": "─‿─",
-        "sad": "◔︵◔",
-        "critical": "×︵×",
-        "vacation": "▬‿▬",
-    }
     expr = expression_for(st)
     pct = int(round(overall(st)))
-    text = f"{faces.get(expr, '◕‿◕')} {pct}%"
+    text = f"{face_text(st, expr)} {pct}%"
     if args.plain:
         print(text)
     else:

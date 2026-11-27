@@ -149,6 +149,60 @@ class TestSprite(unittest.TestCase):
         self.assertIn("Плюшкин", gitie.render(st, now=time.time()))
 
 
+class TestPlayLayout(unittest.TestCase):
+    def test_fits_every_terminal_size(self):
+        st = fresh_state(xp=500, streak=4)
+        st["last_event"] = {"text": "очень длинный коммит " * 6, "ts": time.time()}
+        for cols in (1, 2, 3, 5, 8, 10, 14, 15, 20, 21, 30, 40, 52, 80, 120):
+            for rows in (1, 2, 3, 5, 8, 9, 12, 16, 24, 40):
+                lines, top, footer = gitie.build_play(st, 0, None, cols, rows, 0)
+                self.assertLessEqual(len(lines) + top, rows, (cols, rows))
+                for line in lines:
+                    self.assertLessEqual(gitie.display_width(line), max(1, cols - 1),
+                                         (cols, rows, line))
+                if footer:
+                    self.assertLessEqual(gitie.display_width(footer), cols - 1,
+                                         (cols, rows, footer))
+
+    def test_narrow_terminal_uses_short_text(self):
+        st = fresh_state(xp=500, streak=4)
+        lines, _, _ = gitie.build_play(st, 0, None, 16, 7, 0)
+        text = gitie.ANSI_RE.sub("", "\n".join(lines))
+        self.assertIn("Gitie 68%", text)
+        self.assertNotIn("стрик", text)
+        self.assertNotIn("Сытость", text)
+
+    def test_footer_only_when_it_fits(self):
+        st = fresh_state()
+        _, _, footer = gitie.build_play(st, 0, None, 20, 8, 0)
+        self.assertIsNotNone(footer)
+        self.assertLessEqual(gitie.display_width(footer), 19)
+        _, _, footer = gitie.build_play(st, 0, None, 14, 10, 0)
+        self.assertIsNone(footer)
+        _, _, footer = gitie.build_play(st, 0, None, 40, 7, 0)
+        self.assertIsNone(footer)
+
+    def test_vacation_overrides_expression(self):
+        st = fresh_state(vacation=True)
+        lines, _, _ = gitie.build_play(st, 0, "love", 80, 24, 0)
+        text = "\n".join(lines)
+        self.assertIn("☀", text)
+        self.assertIn("в отпуске", text)
+
+    def test_truncate_display_keeps_ansi(self):
+        text = gitie.red("abcdef")
+        cut = gitie.truncate_display(text, 3)
+        self.assertEqual(gitie.display_width(cut), 3)
+        self.assertIn("abc", cut)
+
+    def test_ellipsize_adds_ellipsis(self):
+        text = gitie.red("abcdef")
+        cut = gitie.ellipsize(text, 4)
+        self.assertEqual(gitie.display_width(cut), 4)
+        self.assertTrue(cut.endswith("…"))
+        self.assertIn("abc", cut)
+
+
 class TestStorage(TempHome):
     def test_roundtrip(self):
         st = fresh_state(name="Тестик", xp=123)
