@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Тесты для Кодика. Их тоже можно скормить питомцу:
+"""Тесты для Gitie. Их тоже можно скормить питомцу:
 
     tama test -- python3 -m unittest discover -s tests -v
 """
@@ -161,7 +161,7 @@ class TestStorage(TempHome):
     def test_broken_state_recovers(self):
         tama.STATE.write_text("{не json", encoding="utf-8")
         loaded = tama.load_state()
-        self.assertEqual(loaded["name"], "Кодик")
+        self.assertEqual(loaded["name"], "Gitie")
 
     def test_name_is_limited(self):
         import argparse

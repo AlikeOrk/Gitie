@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Кодик — терминальный тамагочи, который живёт на твоих коммитах и тестах.
+"""Gitie — терминальный тамагочи, который живёт на твоих коммитах и тестах.
 
 Питомец хранится в ~/.tamagotchi/state.json.
 Пушишь код — он сыт. Не пушишь — грустит.
@@ -28,7 +28,7 @@ try:
 except ImportError:  # не-Linux: обойдёмся без блокировки
     fcntl = None
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # ────────────────────────────── пути и состояние ─────────────────────────────
 
@@ -36,7 +36,7 @@ HOME = Path(os.environ.get("TAMA_HOME", Path.home() / ".tamagotchi"))
 STATE = HOME / "state.json"
 
 DEFAULT_STATE = {
-    "name": "Кодик",
+    "name": "Gitie",
     "born": 0.0,
     "last_seen": 0.0,
     "satiety": 65.0,
@@ -237,7 +237,7 @@ def apply_decay(st: dict, now: float | None = None) -> dict:
         st["last_seen"] = now
         return st
 
-    # Пока тебя не было — Кодик спал и набирался сил.
+    # Пока тебя не было — Gitie спал и набирался сил.
     if hours >= 3:
         st["energy"] = clamp(st["energy"] + min(60.0, hours * 9.0))
     else:
@@ -362,18 +362,18 @@ def hearts(st: dict) -> str:
 
 def hint_for(st: dict) -> str:
     if st.get("vacation"):
-        return "Кодик в отпуске: `tama back` — вернуть к коммитам, `tama vacation` — снова отдыхать."
+        return "Gitie в отпуске: `tama back` — вернуть к коммитам, `tama vacation` — снова отдыхать."
     if st["satiety"] < 25:
-        return "Совет: закоммить или запушь что-нибудь — Кодик проголодался."
+        return "Совет: закоммить или запушь что-нибудь — Gitie проголодался."
     if st["mood"] < 30:
-        return "Совет: погладь Кодика (`tama pet`) или прогони тесты."
+        return "Совет: погладь Gitie (`tama pet`) или прогони тесты."
     if st["energy"] < 20:
-        return "Совет: `tama sleep` — Кодику нужно поспать."
+        return "Совет: `tama sleep` — Gitie нужно поспать."
     if not st.get("last_event"):
         return "Совет: `tama install-hooks` — и питомец будет есть сам."
     if st["streak"] >= 3:
         return "Стрик горит. Не разрывай цепочку!"
-    return "Кодик сыт и доволен. Так держать."
+    return "Gitie сыт и доволен. Так держать."
 
 
 PANEL_WIDTH = 44
@@ -479,22 +479,22 @@ REACTIONS = {
         "Ням! Свежий коммит — лучшее лакомство.",
         "Ммм, пахнет git diff. Спасибо, шеф!",
         "Ещё один коммит в копилку. Растём!",
-        "Кодик доволен: код стал чуть лучше.",
+        "Gitie доволен: код стал чуть лучше.",
     ],
     "push": [
-        "Пуш! Ветка улетела, а Кодик — накормлен.",
-        "origin обновлён. Кодик прыгает от радости.",
+        "Пуш! Ветка улетела, а Gitie — накормлен.",
+        "origin обновлён. Gitie прыгает от радости.",
         "Спасибо за пуш, шеф!",
     ],
     "test-pass": [
-        "Все тесты зелёные — Кодик тоже зелёный!",
+        "Все тесты зелёные — Gitie тоже зелёный!",
         "Тесты прошли. Можно и поесть.",
-        "CI доволен, Кодик мурчит.",
+        "CI доволен, Gitie мурчит.",
     ],
     "test-fail": [
-        "Тесты упали… Кодик приуныл. Починишь?",
+        "Тесты упали… Gitie приуныл. Починишь?",
         "Красный CI — грустные глаза. Но ты справишься.",
-        "Ой. Кодик поел, но настроение просело.",
+        "Ой. Gitie поел, но настроение просело.",
     ],
 }
 
@@ -824,7 +824,7 @@ def cmd_test(args) -> int:
         print(f"  {red('✗')} Команда не найдена: {command[0]}", file=sys.stderr)
         return 127
     except KeyboardInterrupt:
-        print(f"\n  {yellow('…')} Тесты прерваны, Кодик не понял, что это было.")
+        print(f"\n  {yellow('…')} Тесты прерваны, Gitie не понял, что это было.")
         return 130
     duration = time.time() - started
 
@@ -898,15 +898,15 @@ def cmd_watch(args) -> int:
 
 
 PLAY_THOUGHTS = [
-    "Кодик размышляет о смысле рефакторинга…",
-    "Кодик видел твой TODO. Он всё понял.",
-    "Кодик считает, что тесты — это завтрак.",
-    "Кодик мечтает о зелёном CI.",
-    "Кодик проверяет, не забыл ли ты git push.",
-    "Кодик уважает твои commit message.",
-    "Кодик шепчет: «ещё один коммитик».",
-    "Кодик не любит force push. Совсем.",
-    "Кодик верит в тебя больше, чем в этот билд.",
+    "Gitie размышляет о смысле рефакторинга…",
+    "Gitie видел твой TODO. Он всё понял.",
+    "Gitie считает, что тесты — это завтрак.",
+    "Gitie мечтает о зелёном CI.",
+    "Gitie проверяет, не забыл ли ты git push.",
+    "Gitie уважает твои commit message.",
+    "Gitie шепчет: «ещё один коммитик».",
+    "Gitie не любит force push. Совсем.",
+    "Gitie верит в тебя больше, чем в этот билд.",
 ]
 
 
@@ -948,7 +948,7 @@ def cmd_play(args) -> int:
         if entered:
             sys.stdout.write("\033[?25h\033[?1049l")
             sys.stdout.flush()
-    print(f"  {dim('Кодик помахал лапкой' + (' из шезлонга.' if st.get('vacation') else '.'))}")
+    print(f"  {dim('Gitie помахал лапкой' + (' из шезлонга.' if st.get('vacation') else '.'))}")
     return 0
 
 
@@ -1014,7 +1014,7 @@ def cmd_reset(args) -> int:
             STATE.unlink()
     except FileNotFoundError:
         pass
-    print("  Новый питомец уже ждёт. Привет, Кодик!")
+    print("  Новый питомец уже ждёт. Привет, Gitie!")
     return 0
 
 
@@ -1028,7 +1028,7 @@ def hook_block(kind: str, extra: str = "") -> str:
     script = Path(__file__).resolve()
     python = sys.executable or "/usr/bin/env python3"
     return f"""{MARK_START}
-# Кормит Кодика автоматически. Удали блок или запусти `tama uninstall-hooks`.
+# Кормит Gitie автоматически. Удали блок или запусти `tama uninstall-hooks`.
 tama_notify() {{
   if command -v tama >/dev/null 2>&1; then
     tama "$@" || true
@@ -1129,7 +1129,7 @@ def cmd_uninstall_hooks(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tama",
-        description="Кодик — терминальный тамагочи, который живёт на коммитах и тестах.",
+        description="Gitie — терминальный тамагочи, который живёт на коммитах и тестах.",
         epilog=(
             "Примеры:\n"
             "  tama                       показать питомца\n"
